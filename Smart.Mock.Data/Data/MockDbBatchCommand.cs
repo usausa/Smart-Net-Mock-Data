@@ -12,9 +12,9 @@ public sealed class MockDbBatchCommand : DbBatchCommand
     private int recordsAffected;
 
     [AllowNull]
-    public override string CommandText { get; set; }
+    public override string CommandText { get => field ?? string.Empty; set; }
 
-    public override CommandType CommandType { get; set; }
+    public override CommandType CommandType { get; set; } = CommandType.Text;
 
     public override int RecordsAffected => recordsAffected;
 

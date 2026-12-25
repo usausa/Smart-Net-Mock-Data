@@ -3,19 +3,24 @@ namespace Smart.Mock.Data;
 using System.Data;
 using System.Data.Common;
 
+using Smart.Mock.Data.Internal;
+
 public sealed class ExecutedBatchCommand
 {
     public string CommandText { get; }
 
     public CommandType CommandType { get; }
 
-    public MockDbParameterCollection Parameters { get; }
+    public MockDbParameterCollection Parameters => field ??= [];
 
     public ExecutedBatchCommand(string commandText, CommandType commandType, MockDbParameterCollection parameters)
     {
         CommandText = commandText;
         CommandType = commandType;
-        Parameters = parameters;
+        if (parameters.Count > 0)
+        {
+            Parameters = parameters.Clone();
+        }
     }
 }
 
@@ -39,76 +44,100 @@ public sealed class MockDbBatch : DbBatch
 
     protected override DbBatchCommandCollection DbBatchCommands => batchCommands;
 
-    public override int Timeout { get; set; }
+    public override int Timeout { get; set; } = 30;
 
     protected override DbBatchCommand CreateDbBatchCommand() => new MockDbBatchCommand();
 
-    public override int ExecuteNonQuery()
-    {
-        if (setupedResults.Count == 0)
-        {
-            throw new InvalidOperationException("No result has been setup for this batch.");
-        }
+    public override int ExecuteNonQuery() => ResultHelper.ToRecordsAffected(Execute());
 
-        var snapshot = CaptureAndRecord();
-        AssignRecordsAffected();
-        Executing?.Invoke(snapshot);
-        return (int)setupedResults.Dequeue()!;
-    }
-
-    public override object? ExecuteScalar()
-    {
-        if (setupedResults.Count == 0)
-        {
-            throw new InvalidOperationException("No result has been setup for this batch.");
-        }
-
-        var snapshot = CaptureAndRecord();
-        AssignRecordsAffected();
-        Executing?.Invoke(snapshot);
-        return setupedResults.Dequeue();
-    }
+    public override object? ExecuteScalar() => Execute();
 
     protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
     {
-        if (setupedResults.Count == 0)
-        {
-            throw new InvalidOperationException("No result has been setup for this batch.");
-        }
-
-        var snapshot = CaptureAndRecord();
-        AssignRecordsAffected();
-        Executing?.Invoke(snapshot);
-        return (DbDataReader)setupedResults.Dequeue()!;
+        var reader = ResultHelper.ToReader(Execute());
+        (reader as MockDataReader)?.Attach(DbConnection, behavior);
+        return reader;
     }
 
+    private object? Execute()
+    {
+        ConnectionHelper.EnsureExecutable(DbConnection, DbTransaction);
+        var snapshot = CaptureAndRecord();
+        AssignRecordsAffected();
+        if (Executing is not null)
+        {
+            var values = batchCommands.Select(static x => ((MockDbBatchCommand)x).MockParameters.GetValues()).ToList();
+            Executing(snapshot);
+            for (var i = 0; i < Math.Min(batchCommands.Count, values.Count); i++)
+            {
+                ((MockDbBatchCommand)batchCommands[i]).MockParameters.SetOutputValues(snapshot[i].Parameters, values[i]);
+            }
+        }
+
+        return setupedResults.TryDequeue(out var result)
+            ? result
+            : throw new InvalidOperationException("No result has been setup for this batch.");
+    }
+
+#pragma warning disable CA1031
     public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(ExecuteNonQuery());
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<int>(cancellationToken);
+        }
+
+        try
+        {
+            return Task.FromResult(ExecuteNonQuery());
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<int>(ex);
+        }
     }
 
     public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(ExecuteScalar());
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<object?>(cancellationToken);
+        }
+
+        try
+        {
+            return Task.FromResult(ExecuteScalar());
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<object?>(ex);
+        }
     }
 
     protected override Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(ExecuteDbDataReader(behavior));
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<DbDataReader>(cancellationToken);
+        }
+
+        try
+        {
+            return Task.FromResult(ExecuteDbDataReader(behavior));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<DbDataReader>(ex);
+        }
     }
+#pragma warning restore CA1031
 
     public override void Prepare()
     {
     }
 
-    public override Task PrepareAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.CompletedTask;
-    }
+    public override Task PrepareAsync(CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
 
     public override void Cancel()
     {

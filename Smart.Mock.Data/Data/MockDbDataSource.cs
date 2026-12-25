@@ -5,6 +5,8 @@ using System.Data.Common;
 #pragma warning disable IDE0032
 public sealed class MockDbDataSource : DbDataSource
 {
+    private readonly Lock sync = new();
+
     private readonly Queue<MockDbConnection> setupedConnections = new();
 
     private readonly List<MockDbConnection> connections = [];
@@ -20,15 +22,22 @@ public sealed class MockDbDataSource : DbDataSource
 
     protected override DbConnection CreateDbConnection()
     {
-        var connection = setupedConnections.Count > 0 ? setupedConnections.Dequeue() : new MockDbConnection();
-        connection.ConnectionString = ConnectionString;
-        connections.Add(connection);
-        return connection;
+        lock (sync)
+        {
+            var connection = setupedConnections.Count > 0 ? setupedConnections.Dequeue() : new MockDbConnection();
+            connection.ConnectionString = ConnectionString;
+            connections.Add(connection);
+            return connection;
+        }
     }
 
-    protected override DbBatch CreateDbBatch() => new MockDbBatch();
-
-    public void SetupConnection(MockDbConnection connection) => setupedConnections.Enqueue(connection);
+    public void SetupConnection(MockDbConnection connection)
+    {
+        lock (sync)
+        {
+            setupedConnections.Enqueue(connection);
+        }
+    }
 
     public void SetupConnection(Action<MockDbConnection> action)
     {
@@ -36,7 +45,7 @@ public sealed class MockDbDataSource : DbDataSource
         var connection = new MockDbConnection();
 #pragma warning restore CA2000
         action(connection);
-        setupedConnections.Enqueue(connection);
+        SetupConnection(connection);
     }
 }
 #pragma warning restore IDE0032

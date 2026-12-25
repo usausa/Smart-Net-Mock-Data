@@ -4,6 +4,8 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 
+using Smart.Mock.Data.Internal;
+
 public sealed class ExecutedCommand
 {
     public string CommandText { get; }
@@ -12,14 +14,17 @@ public sealed class ExecutedCommand
 
     public CommandType CommandType { get; }
 
-    public MockDbParameterCollection Parameters { get; }
+    public MockDbParameterCollection Parameters => field ??= [];
 
     public ExecutedCommand(string commandText, int commandTimeout, CommandType commandType, MockDbParameterCollection parameters)
     {
         CommandText = commandText;
         CommandTimeout = commandTimeout;
         CommandType = commandType;
-        Parameters = parameters;
+        if (parameters.Count > 0)
+        {
+            Parameters = parameters.Clone();
+        }
     }
 }
 
@@ -40,11 +45,11 @@ public sealed class MockDbCommand : DbCommand
     protected override DbTransaction? DbTransaction { get; set; }
 
     [AllowNull]
-    public override string CommandText { get; set; }
+    public override string CommandText { get => field ?? string.Empty; set; }
 
-    public override int CommandTimeout { get; set; }
+    public override int CommandTimeout { get; set; } = 30;
 
-    public override CommandType CommandType { get; set; }
+    public override CommandType CommandType { get; set; } = CommandType.Text;
 
     protected override DbParameterCollection DbParameterCollection => parameters;
 
@@ -62,43 +67,32 @@ public sealed class MockDbCommand : DbCommand
 
     protected override DbParameter CreateDbParameter() => new MockDbParameter();
 
-    public override int ExecuteNonQuery()
-    {
-        if (setupedResults.Count == 0)
-        {
-            throw new InvalidOperationException("No result has been setup for this command.");
-        }
+    public override int ExecuteNonQuery() => ResultHelper.ToRecordsAffected(Execute());
 
-        var command = new ExecutedCommand(CommandText, CommandTimeout, CommandType, parameters);
-        executedCommands.Add(command);
-        Executing?.Invoke(command);
-        return (int)setupedResults.Dequeue()!;
-    }
-
-    public override object? ExecuteScalar()
-    {
-        if (setupedResults.Count == 0)
-        {
-            throw new InvalidOperationException("No result has been setup for this command.");
-        }
-
-        var command = new ExecutedCommand(CommandText, CommandTimeout, CommandType, parameters);
-        executedCommands.Add(command);
-        Executing?.Invoke(command);
-        return setupedResults.Dequeue();
-    }
+    public override object? ExecuteScalar() => Execute();
 
     protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
     {
-        if (setupedResults.Count == 0)
-        {
-            throw new InvalidOperationException("No result has been setup for this command.");
-        }
+        var reader = ResultHelper.ToReader(Execute());
+        (reader as MockDataReader)?.Attach(DbConnection, behavior);
+        return reader;
+    }
 
+    private object? Execute()
+    {
+        ConnectionHelper.EnsureExecutable(DbConnection, DbTransaction);
         var command = new ExecutedCommand(CommandText, CommandTimeout, CommandType, parameters);
         executedCommands.Add(command);
-        Executing?.Invoke(command);
-        return (DbDataReader)setupedResults.Dequeue()!;
+        if (Executing is not null)
+        {
+            var values = parameters.GetValues();
+            Executing(command);
+            parameters.SetOutputValues(command.Parameters, values);
+        }
+
+        return setupedResults.TryDequeue(out var result)
+            ? result
+            : throw new InvalidOperationException("No result has been setup for this command.");
     }
 
     public void SetupResult(object? result)

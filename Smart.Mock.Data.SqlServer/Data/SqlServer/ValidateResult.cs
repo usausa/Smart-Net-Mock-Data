@@ -9,22 +9,29 @@ public sealed class ValidateResult
 {
     public bool Valid => Errors.Count == 0;
 
-    public IList<ParseError> Errors { get; } = [];
+    public IList<ValidateError> Errors { get; } = [];
 
-    public void AddErrors(IEnumerable<ParseError> errors)
+    public void AddErrors(string commandText, IEnumerable<ParseError> errors)
     {
         foreach (var error in errors)
         {
-            Errors.Add(error);
+            Errors.Add(new ValidateError(commandText, error));
         }
     }
 
     public override string ToString()
     {
-        var sb = new StringBuilder(Errors.Count * 64);
+        var sb = new StringBuilder(Errors.Count * 128);
+        var commandText = default(string);
         foreach (var error in Errors)
         {
-            sb.Append(CultureInfo.InvariantCulture, $"Error [{error.Number}] (Line = {error.Line}, Column = {error.Column}) : '{error.Message}'\r\n");
+            if (error.CommandText != commandText)
+            {
+                commandText = error.CommandText;
+                sb.Append(CultureInfo.InvariantCulture, $"Sql : '{commandText}'\r\n");
+            }
+
+            sb.Append(CultureInfo.InvariantCulture, $"Error [{error.Error.Number}] (Line = {error.Error.Line}, Column = {error.Error.Column}) : '{error.Error.Message}'\r\n");
         }
 
         return sb.ToString();

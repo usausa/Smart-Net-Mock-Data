@@ -24,7 +24,7 @@ public static class MockHelper
     private static class ColumnsCache<T>
     {
         internal static readonly MockColumn[] Value =
-            typeof(T).GetProperties()
+            GetReadableProperties(typeof(T))
                 .Select(static x => new MockColumn(x.PropertyType, x.Name))
                 .ToArray();
     }
@@ -32,8 +32,13 @@ public static class MockHelper
     private static class PropertiesCache<T>
     {
         internal static readonly Dictionary<string, PropertyInfo> Value =
-            typeof(T).GetProperties().ToDictionary(static x => x.Name, static x => x, StringComparer.Ordinal);
+            GetReadableProperties(typeof(T)).ToDictionary(static x => x.Name, static x => x, StringComparer.Ordinal);
     }
+
+    private static IEnumerable<PropertyInfo> GetReadableProperties(Type type) =>
+        type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(static x => x.CanRead && (x.GetIndexParameters().Length == 0))
+            .DistinctBy(static x => x.Name);
 
     public static IEnumerable<object?[]> ToRows<T>(this IEnumerable<T> source, IEnumerable<MockColumn> columns)
     {

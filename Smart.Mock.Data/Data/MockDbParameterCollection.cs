@@ -1,17 +1,28 @@
 namespace Smart.Mock.Data;
 
 using System.Collections;
+using System.Data;
 using System.Data.Common;
 using System.Runtime.InteropServices;
 
 #pragma warning disable CA1010
 public sealed class MockDbParameterCollection : DbParameterCollection
 {
-    private readonly List<MockDbParameter> parameters = [];
+    private readonly List<MockDbParameter> parameters;
 
     public override object SyncRoot => ((ICollection)parameters).SyncRoot;
 
     public override int Count => parameters.Count;
+
+    public MockDbParameterCollection()
+        : this([])
+    {
+    }
+
+    private MockDbParameterCollection(List<MockDbParameter> parameters)
+    {
+        this.parameters = parameters;
+    }
 
     public override IEnumerator GetEnumerator() => parameters.GetEnumerator();
 
@@ -43,16 +54,26 @@ public sealed class MockDbParameterCollection : DbParameterCollection
 
     public override int IndexOf(string parameterName)
     {
+        var index = -1;
         var span = CollectionsMarshal.AsSpan(parameters);
         for (var i = 0; i < span.Length; i++)
         {
-            if (String.Equals(span[i].ParameterName, parameterName, StringComparison.OrdinalIgnoreCase))
+            var name = span[i].ParameterName;
+            if (String.Equals(name, parameterName, StringComparison.OrdinalIgnoreCase))
             {
-                return i;
+                if (name == parameterName)
+                {
+                    return i;
+                }
+
+                if (index < 0)
+                {
+                    index = i;
+                }
             }
         }
 
-        return -1;
+        return index;
     }
 
     public override void Insert(int index, object value) => parameters.Insert(index, (MockDbParameter)value);
@@ -68,10 +89,37 @@ public sealed class MockDbParameterCollection : DbParameterCollection
         var index = IndexOf(parameterName);
         if (index == -1)
         {
-            throw new ArgumentException($"Parameter {parameterName} is not found.", nameof(parameterName));
+#pragma warning disable CA2201
+            throw new IndexOutOfRangeException($"Parameter '{parameterName}' is not found.");
+#pragma warning restore CA2201
         }
 
         return index;
+    }
+
+    internal MockDbParameterCollection Clone() => new(parameters.ConvertAll(static x => x.Clone()));
+
+    internal object?[] GetValues()
+    {
+        var values = new object?[parameters.Count];
+        for (var i = 0; i < values.Length; i++)
+        {
+            values[i] = parameters[i].Value;
+        }
+
+        return values;
+    }
+
+    internal void SetOutputValues(MockDbParameterCollection source, object?[] previousValues)
+    {
+        var count = Math.Min(previousValues.Length, Math.Min(parameters.Count, source.Count));
+        for (var i = 0; i < count; i++)
+        {
+            if ((parameters[i].Direction != ParameterDirection.Input) && (parameters[i].Value == previousValues[i]))
+            {
+                parameters[i].Value = source.parameters[i].Value;
+            }
+        }
     }
 }
 #pragma warning restore CA1010

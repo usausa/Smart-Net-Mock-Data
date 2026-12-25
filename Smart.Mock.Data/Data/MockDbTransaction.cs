@@ -5,15 +5,17 @@ using System.Data.Common;
 
 public sealed class MockDbTransaction : DbTransaction
 {
+    private readonly DbConnection connection;
+
     public TransactionStatus TransactionStatus { get; private set; } = TransactionStatus.Unknown;
 
-    protected override DbConnection DbConnection { get; }
+    protected override DbConnection? DbConnection => TransactionStatus == TransactionStatus.Unknown ? connection : null;
 
     public override IsolationLevel IsolationLevel { get; }
 
     public MockDbTransaction(DbConnection connection, IsolationLevel isolationLevel)
     {
-        DbConnection = connection;
+        this.connection = connection;
         IsolationLevel = isolationLevel;
     }
 
@@ -23,6 +25,7 @@ public sealed class MockDbTransaction : DbTransaction
         {
             if (TransactionStatus == TransactionStatus.Unknown)
             {
+                EnsureNoReader();
                 TransactionStatus = TransactionStatus.RollBacked;
             }
         }
@@ -30,13 +33,20 @@ public sealed class MockDbTransaction : DbTransaction
         base.Dispose(disposing);
     }
 
-    public override void Commit()
+    public override void Commit() => Complete(TransactionStatus.Committed);
+
+    public override void Rollback() => Complete(TransactionStatus.RollBacked);
+
+    private void Complete(TransactionStatus status)
     {
-        TransactionStatus = TransactionStatus.Committed;
+        if (TransactionStatus != TransactionStatus.Unknown)
+        {
+            throw new InvalidOperationException("The transaction has completed.");
+        }
+
+        EnsureNoReader();
+        TransactionStatus = status;
     }
 
-    public override void Rollback()
-    {
-        TransactionStatus = TransactionStatus.RollBacked;
-    }
+    private void EnsureNoReader() => (connection as MockDbConnection)?.EnsureNoReader();
 }
